@@ -67,25 +67,70 @@ const DriveCore = {
      API DE GOOGLE DRIVE
   ════════════════════════════════════════════ */
 
+  async refreshToken() {
+    const refreshTok = localStorage.getItem('drive_refresh_token');
+    if (!refreshTok || !this.clientId || !this.clientSecret) return false;
+    try {
+      const res = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id:     this.clientId,
+          client_secret: this.clientSecret,
+          refresh_token: refreshTok,
+          grant_type:    'refresh_token',
+        })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (!data.access_token) return false;
+      this.token = data.access_token;
+      localStorage.setItem('drive_token', data.access_token);
+      localStorage.setItem('drive_token_ts', String(Date.now() + (data.expires_in||3600)*1000));
+      this.setStatus('connected', this.email || 'conectado');
+      console.log('[DriveCore] Token refrescado automáticamente');
+      return true;
+    } catch(e) {
+      console.warn('[DriveCore] refreshToken error:', e.message);
+      return false;
+    }
+  },
+
   async api(method, url, body) {
-    const opts = {
-      method,
-      headers: { 'Authorization': 'Bearer ' + this.token }
+    // Refrescar token si está próximo a expirar (menos de 5 min)
+    const tokenTs = parseInt(localStorage.getItem('drive_token_ts') || '0');
+    if (tokenTs && Date.now() > tokenTs - 300000) {
+      await this.refreshToken();
+    }
+
+    const makeOpts = () => {
+      const opts = { method, headers: { 'Authorization': 'Bearer ' + this.token } };
+      if (body && typeof body === 'object' && !(body instanceof FormData)) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+      } else if (body) {
+        opts.body = body;
+      }
+      return opts;
     };
-    if (body && typeof body === 'object' && !(body instanceof FormData)) {
-      opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
-    } else if (body) {
-      opts.body = body;
-    }
-    const res = await fetch(url, opts);
+
+    let res = await fetch(url, makeOpts());
+
     if (res.status === 401) {
-      // Token expirado
-      this.token = null;
-      localStorage.removeItem('drive_token');
-      this.setStatus('disconnected', 'Sesión expirada — reconecta Drive');
-      throw new Error('TOKEN_EXPIRED');
+      // Intentar refrescar y reintentar
+      const refreshed = await this.refreshToken();
+      if (refreshed) {
+        res = await fetch(url, makeOpts());
+      }
+      if (res.status === 401 || !refreshed) {
+        this.token = null;
+        localStorage.removeItem('drive_token');
+        this.setStatus('disconnected', 'Sesión expirada — reconecta Drive');
+        Toast && Toast.show('Sesión de Drive expirada. Reconecta en Perfil del estudio.', 'error');
+        throw new Error('TOKEN_EXPIRED');
+      }
     }
+
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err?.error?.message || 'Error ' + res.status);
