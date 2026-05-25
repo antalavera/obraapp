@@ -82,12 +82,15 @@ function fixConnectButton() {
           .then(function(info) {
             if (!info) return;
             localStorage.setItem('drive_user_email', info.email || '');
+            // Notificar a DriveCore
+            if (typeof window.__onDriveConnected === 'function') {
+              window.__onDriveConnected(localStorage.getItem('drive_token'), info.email);
+            }
             // Actualizar estado en sidebar
             var sidebarStatus = document.getElementById('drive-sidebar-status');
             if (sidebarStatus) sidebarStatus.textContent = '\u2601\ufe0f ' + info.email;
             // Recargar perfil para mostrar conectado
             App.navigate('perfil');
-            alert('\u2713 Google Drive conectado como ' + info.email);
           })
           .catch(function(e) { alert('Error: ' + e.message); });
         };
