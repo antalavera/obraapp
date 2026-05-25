@@ -269,10 +269,14 @@ document.addEventListener('DOMContentLoaded', function() {
               }).catch(function(){});
             }
 
+            // Activar DriveCore
+            if (typeof window.__onDriveConnected === 'function') {
+              window.__onDriveConnected(localStorage.getItem('drive_token'), info.email);
+            }
             if (typeof App !== 'undefined') App.navigate('perfil');
             alert('✓ Google Drive conectado como ' + info.email);
           })
-          .catch(function(e) { alert('Error: ' + e.message); });
+          .catch(function(e) { alert('Error OAuth: ' + e.message); });
         }
       }
     }, 3000);
@@ -474,8 +478,17 @@ function addSyncButton() {
   };
 
   var checkSync = function() {
-    if (typeof Sync === 'undefined') { Toast.show('Módulo Sync no cargado','error'); return false; }
-    if (!Sync.isConnected) { Toast.show('No conectado a Drive — pulsa Conectar primero','error'); return false; }
+    // Usar DriveCore si está disponible, sino Sync
+    var core = typeof DriveCore !== 'undefined' ? DriveCore : (typeof Sync !== 'undefined' ? Sync : null);
+    if (!core) { Toast.show('Módulo de sincronización no cargado','error'); return false; }
+    // Verificar también el token en localStorage directamente
+    var hasToken = !!(localStorage.getItem('drive_token'));
+    if (!core.isConnected && hasToken) {
+      // Token existe pero DriveCore no lo tiene cargado - recargar
+      if (typeof DriveCore !== 'undefined') DriveCore.loadConfig();
+    }
+    var connected = typeof DriveCore !== 'undefined' ? DriveCore.isConnected : core.isConnected;
+    if (!connected) { Toast.show('No conectado a Drive — pulsa Conectar primero','error'); return false; }
     return true;
   };
 
