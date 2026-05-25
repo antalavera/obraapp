@@ -20,7 +20,6 @@ const DriveCore = {
   rootId:     null,
   configId:   null,  // ID del archivo config.json en Drive
   _syncing:   false,
-  _syncingTs: 0,  // timestamp when syncing started
   _timer:     null,
   _folderCache: {},
 
@@ -68,42 +67,7 @@ const DriveCore = {
      API DE GOOGLE DRIVE
   ════════════════════════════════════════════ */
 
-  async refreshToken() {
-    const refreshToken = localStorage.getItem('drive_refresh_token');
-    if (!refreshToken) return false;
-    try {
-      const res = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id:     this.clientId,
-          client_secret: this.clientSecret,
-          refresh_token: refreshToken,
-          grant_type:    'refresh_token',
-        })
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (!data.access_token) return false;
-      this.token = data.access_token;
-      localStorage.setItem('drive_token', data.access_token);
-      localStorage.setItem('drive_token_ts', String(Date.now() + (data.expires_in||3600)*1000));
-      this.setStatus('connected', this.email || 'conectado');
-      console.log('[DriveCore] Token refrescado automáticamente');
-      return true;
-    } catch(e) {
-      console.warn('[DriveCore] refreshToken error:', e.message);
-      return false;
-    }
-  },
-
   async api(method, url, body) {
-    // Comprobar si el token está próximo a expirar (menos de 5 min)
-    const tokenTs = parseInt(localStorage.getItem('drive_token_ts') || '0');
-    if (tokenTs && Date.now() > tokenTs - 300000) {
-      await this.refreshToken();
-    }
-
     const opts = {
       method,
       headers: { 'Authorization': 'Bearer ' + this.token }
@@ -116,23 +80,10 @@ const DriveCore = {
     }
     const res = await fetch(url, opts);
     if (res.status === 401) {
-      // Token expirado — intentar refrescar automáticamente
-      const refreshed = await this.refreshToken();
-      if (refreshed) {
-        // Reintentar la petición con el nuevo token
-        opts.headers['Authorization'] = 'Bearer ' + this.token;
-        const res2 = await fetch(url, opts);
-        if (res2.ok) {
-          const ct2 = res2.headers.get('content-type') || '';
-          if (ct2.includes('json')) return res2.json();
-          return res2.text();
-        }
-      }
-      // Si no se puede refrescar, pedir reconexión
+      // Token expirado
       this.token = null;
       localStorage.removeItem('drive_token');
       this.setStatus('disconnected', 'Sesión expirada — reconecta Drive');
-      Toast && Toast.show('Sesión de Drive expirada — reconecta en Perfil del estudio', 'error');
       throw new Error('TOKEN_EXPIRED');
     }
     if (!res.ok) {
@@ -150,7 +101,7 @@ const DriveCore = {
 
     const q = `name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
             + (parentId ? ` and '${parentId}' in parents` : '');
-    const res = await this.api('GET', `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`);
+    const res = await this.api('GET', `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1000`);
     if (res.files && res.files.length) {
       this._folderCache[key] = res.files[0].id;
       return res.files[0].id;
@@ -165,8 +116,22 @@ const DriveCore = {
 
   async findFile(name, parentId) {
     const q = `name='${name}' and '${parentId}' in parents and trashed=false`;
-    const res = await this.api('GET', `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`);
+    const res = await this.api('GET', `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1000`);
     return res.files?.[0]?.id || null;
+  },
+
+  /* Listar todos los archivos/carpetas con paginación automática */
+  async listAll(q, fields) {
+    let allFiles = [];
+    let pageToken = null;
+    do {
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(${fields})&pageSize=1000`
+                + (pageToken ? `&pageToken=${pageToken}` : '');
+      const res = await this.api('GET', url);
+      allFiles = allFiles.concat(res.files || []);
+      pageToken = res.nextPageToken || null;
+    } while (pageToken);
+    return allFiles;
   },
 
   async uploadJson(name, data, parentId, existingId) {
@@ -284,43 +249,9 @@ const DriveCore = {
   },
 
   /* Push: sube todos los datos locales a Drive */
-  /* Registro de hashes para detectar cambios reales */
-  _getPushRegistry() {
-    try { return JSON.parse(localStorage.getItem('sync_push_registry') || '{}'); }
-    catch { return {}; }
-  },
-  _setPushRegistry(reg) {
-    localStorage.setItem('sync_push_registry', JSON.stringify(reg));
-  },
-  _hash(obj) {
-    // Simple hash basado en JSON stringify
-    const str = JSON.stringify(obj);
-    let h = 0;
-    for (let i = 0; i < str.length; i++) {
-      h = ((h << 5) - h) + str.charCodeAt(i);
-      h |= 0;
-    }
-    return String(h);
-  },
-  _needsUpload(id, obj) {
-    const reg  = this._getPushRegistry();
-    const hash = this._hash(obj);
-    return reg[id] !== hash;
-  },
-  _markUploaded(id, obj) {
-    const reg  = this._getPushRegistry();
-    reg[id]    = this._hash(obj);
-    this._setPushRegistry(reg);
-  },
-
   async push(onProgress) {
-    // Reset si lleva más de 2 minutos bloqueado
-    if (this._syncing && Date.now() - this._syncingTs > 120000) {
-      this._syncing = false;
-    }
     if (!this.isConnected || this._syncing) return;
-    this._syncing  = true;
-    this._syncingTs = Date.now();
+    this._syncing = true;
     this._folderCache = {};
 
     try {
@@ -333,31 +264,18 @@ const DriveCore = {
         DB.getAll('contacts').catch(() => []),
       ]);
 
-      // Subir configuración siempre
+      // Subir configuración
       await this.pushConfig().catch(() => {});
-
-      let uploaded = 0;
-      let skipped  = 0;
 
       // Subir proyectos
       const proyFolder = await this.folder('PROYECTOS', rootId);
       for (const p of projects) {
-        const pExp   = (p.referencia || p.expediente || '').trim();
-        const pTitle = (p.nombre || p.name || '').trim();
-        const pName  = (pExp ? pExp + ' — ' + pTitle : pTitle || p.id)
-                         .replace(/[/\\:*?"<>|]/g, '_').slice(0, 80);
+        const pName = (p.nombre || p.name || p.id).replace(/[/\\:*?"<>|]/g, '_');
         const pFolder = await this.folder(pName, proyFolder);
 
-        // Solo subir si cambió desde la última subida
-        if (this._needsUpload(p.id, p)) {
-          const fichaId = await this.findFile('PROYECTO.json', pFolder);
-          await this.uploadJson('PROYECTO.json', p, pFolder, fichaId);
-          this._markUploaded(p.id, p);
-          uploaded++;
-          onProgress?.('  ↑ ' + pName);
-        } else {
-          skipped++;
-        }
+        // Ficha del proyecto
+        const fichaId = await this.findFile('PROYECTO.json', pFolder);
+        await this.uploadJson('PROYECTO.json', p, pFolder, fichaId);
 
         // Eventos del proyecto
         const evFolder = await this.folder('EVENTOS', pFolder);
@@ -367,93 +285,28 @@ const DriveCore = {
           const evName = (ev.date || '') + '_' + (ev.title || ev.id).replace(/[/\\:*?"<>|]/g, '_');
           const evFolder2 = await this.folder(evName.slice(0, 50), evFolder);
 
-          if (this._needsUpload(ev.id, ev)) {
-            const evFileId = await this.findFile('EVENTO.json', evFolder2);
-            await this.uploadJson('EVENTO.json', ev, evFolder2, evFileId);
-            this._markUploaded(ev.id, ev);
-            uploaded++;
-          } else {
-            skipped++;
-          }
+          // Datos del evento
+          const evFileId = await this.findFile('EVENTO.json', evFolder2);
+          await this.uploadJson('EVENTO.json', ev, evFolder2, evFileId);
 
           // Notas
           const notes = await DB.getAll('notes', 'eventId', ev.id).catch(() => []);
           if (notes.length) {
-            const notasHash = 'notes_' + ev.id;
-            if (this._needsUpload(notasHash, notes)) {
-              const notasId = await this.findFile('NOTAS.json', evFolder2);
-              await this.uploadJson('NOTAS.json', notes, evFolder2, notasId);
-              this._markUploaded(notasHash, notes);
-              uploaded++;
-            }
-          }
-
-          // Fotos (media) — guardamos referencias base64 en JSON
-          const media = await DB.getAll('media', 'eventId', ev.id).catch(() => []);
-          if (media.length) {
-            const mediaHash = 'media_' + ev.id;
-            if (this._needsUpload(mediaHash, media.map(m => m.id))) {
-              // Solo metadatos y dataUrl en JSON (puede ser grande)
-              const mediaData = media.map(m => ({
-                id: m.id, eventId: m.eventId, type: m.type,
-                caption: m.caption, lat: m.lat, lng: m.lng,
-                dataUrl: m.dataUrl
-              }));
-              const mediaFileId = await this.findFile('FOTOS.json', evFolder2);
-              await this.uploadJson('FOTOS.json', mediaData, evFolder2, mediaFileId);
-              this._markUploaded(mediaHash, media.map(m => m.id));
-              uploaded++;
-            }
-          }
-
-          // Audios
-          const audios = await DB.getAll('audios', 'eventId', ev.id).catch(() => []);
-          if (audios.length) {
-            const audioHash = 'audios_' + ev.id;
-            if (this._needsUpload(audioHash, audios.map(a => a.id + (a.transcript||'')))) {
-              const audiosData = audios.map(a => ({
-                id: a.id, eventId: a.eventId, type: a.type,
-                transcript: a.transcript, dataUrl: a.dataUrl
-              }));
-              const audioFileId = await this.findFile('AUDIOS.json', evFolder2);
-              await this.uploadJson('AUDIOS.json', audiosData, evFolder2, audioFileId);
-              this._markUploaded(audioHash, audios.map(a => a.id + (a.transcript||'')));
-              uploaded++;
-            }
-          }
-
-          // Archivos adjuntos (solo metadatos, no dataUrl por tamaño)
-          const files = await DB.getAll('files', 'eventId', ev.id).catch(() => []);
-          if (files.length) {
-            const filesHash = 'files_' + ev.id;
-            if (this._needsUpload(filesHash, files.map(f => f.id))) {
-              const filesData = files.map(f => ({
-                id: f.id, eventId: f.eventId, name: f.name,
-                type: f.type, size: f.size, dataUrl: f.dataUrl
-              }));
-              const filesFileId = await this.findFile('ARCHIVOS.json', evFolder2);
-              await this.uploadJson('ARCHIVOS.json', filesData, evFolder2, filesFileId);
-              this._markUploaded(filesHash, files.map(f => f.id));
-              uploaded++;
-            }
+            const notasId = await this.findFile('NOTAS.json', evFolder2);
+            await this.uploadJson('NOTAS.json', notes, evFolder2, notasId);
           }
         }
+        onProgress?.('  ✓ ' + pName);
       }
 
-      // Contactos — solo si hay cambios
+      // Subir contactos globales
       if (contacts.length) {
-        const contKey = 'contacts_all';
-        const contUpdated = contacts.reduce((max, c) => c.updatedAt > max ? c.updatedAt : max, '');
-        if (this._needsUpload(contKey, contacts)) {
-          const contFile = await this.findFile('CONTACTOS.json', rootId);
-          await this.uploadJson('CONTACTOS.json', contacts, rootId, contFile);
-          this._markUploaded(contKey, contacts);
-          uploaded++;
-        }
+        const contFile = await this.findFile('CONTACTOS.json', rootId);
+        await this.uploadJson('CONTACTOS.json', contacts, rootId, contFile);
       }
 
       localStorage.setItem('sync_last_push', new Date().toISOString());
-      onProgress?.('✅ Subida: ' + uploaded + ' actualizados, ' + skipped + ' sin cambios');
+      onProgress?.('✅ Subida completada');
 
     } finally {
       this._syncing = false;
@@ -462,13 +315,8 @@ const DriveCore = {
 
   /* Pull: descarga de Drive lo que no tenemos o está más actualizado */
   async pull(onProgress) {
-    // Reset si lleva más de 2 minutos bloqueado
-    if (this._syncing && Date.now() - this._syncingTs > 120000) {
-      this._syncing = false;
-    }
     if (!this.isConnected || this._syncing) return;
-    this._syncing  = true;
-    this._syncingTs = Date.now();
+    this._syncing = true;
     this._folderCache = {};
 
     try {
@@ -478,13 +326,12 @@ const DriveCore = {
       await this.pullConfig();
 
       // Leer proyectos de Drive
-      const q = `'${rootId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+      const q = `'${rootId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false and name!='${this.CONFIG_FILE}'`;
       const res = await this.api('GET', `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`);
       const proyFolderId = res.files?.find(f => f.name === 'PROYECTOS')?.id;
       if (!proyFolderId) { onProgress?.('Sin proyectos en Drive'); return; }
 
-      const proyRes = await this.api('GET',
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${proyFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`)}&fields=files(id,name)`);
+      const proyRes = { files: await this.listAll(`'${proyFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`, 'id,name') };
 
       const deletions = JSON.parse(localStorage.getItem('sync_deleted') || '[]');
 
@@ -498,9 +345,9 @@ const DriveCore = {
         // Saltar si fue borrado localmente
         if (deletions.some(d => d.id === pData.id)) continue;
 
-        // Merge con local (gana si no existe o contenido diferente)
+        // Merge con local (gana más reciente)
         const local = await DB.get('projects', pData.id).catch(() => null);
-        if (!local || this._hash(pData) !== this._hash(local)) {
+        if (!local || new Date(pData.updatedAt) > new Date(local.updatedAt || 0)) {
           await DB.put('projects', pData).catch(() => {});
           onProgress?.('  ↓ Proyecto: ' + (pData.nombre || pData.name));
         }
@@ -509,8 +356,7 @@ const DriveCore = {
         const evFolderId = await this.findFile('EVENTOS', pFolder.id);
         if (!evFolderId) continue;
 
-        const evFolders = await this.api('GET',
-          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${evFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`)}&fields=files(id,name)`);
+        const evFolders = { files: await this.listAll(`'${evFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`, 'id,name') };
 
         for (const evFolder of (evFolders.files || [])) {
           const evFileId = await this.findFile('EVENTO.json', evFolder.id);
@@ -521,64 +367,19 @@ const DriveCore = {
           if (deletions.some(d => d.id === evData.id)) continue;
 
           const localEv = await DB.get('events', evData.id).catch(() => null);
-          if (!localEv || this._hash(evData) !== this._hash(localEv)) {
+          if (!localEv || new Date(evData.updatedAt) > new Date(localEv.updatedAt || 0)) {
             await DB.put('events', evData).catch(() => {});
-          }
 
-          // Notas
-          const notasId = await this.findFile('NOTAS.json', evFolder.id);
-          if (notasId) {
-            const notas = await this.downloadJson(notasId);
-            if (Array.isArray(notas)) {
-              for (const n of notas) {
-                const localN = await DB.get('notes', n.id).catch(() => null);
-                if (!localN || this._hash(n) !== this._hash(localN)) {
-                  await DB.put('notes', n).catch(() => {});
-                }
-              }
-            }
-          }
-
-          // Fotos
-          const fotosFileId = await this.findFile('FOTOS.json', evFolder.id);
-          if (fotosFileId) {
-            const fotos = await this.downloadJson(fotosFileId);
-            if (Array.isArray(fotos)) {
-              for (const m of fotos) {
-                if (!m?.id) continue;
-                const localM = await DB.get('media', m.id).catch(() => null);
-                if (!localM) {
-                  await DB.put('media', m).catch(() => {});
-                }
-              }
-            }
-          }
-
-          // Audios
-          const audiosFileId = await this.findFile('AUDIOS.json', evFolder.id);
-          if (audiosFileId) {
-            const audios = await this.downloadJson(audiosFileId);
-            if (Array.isArray(audios)) {
-              for (const a of audios) {
-                if (!a?.id) continue;
-                const localA = await DB.get('audios', a.id).catch(() => null);
-                if (!localA || (a.transcript && !localA.transcript)) {
-                  await DB.put('audios', a).catch(() => {});
-                }
-              }
-            }
-          }
-
-          // Archivos
-          const archivosFileId = await this.findFile('ARCHIVOS.json', evFolder.id);
-          if (archivosFileId) {
-            const archivos = await this.downloadJson(archivosFileId);
-            if (Array.isArray(archivos)) {
-              for (const f of archivos) {
-                if (!f?.id) continue;
-                const localF = await DB.get('files', f.id).catch(() => null);
-                if (!localF) {
-                  await DB.put('files', f).catch(() => {});
+            // Notas
+            const notasId = await this.findFile('NOTAS.json', evFolder.id);
+            if (notasId) {
+              const notas = await this.downloadJson(notasId);
+              if (Array.isArray(notas)) {
+                for (const n of notas) {
+                  const localN = await DB.get('notes', n.id).catch(() => null);
+                  if (!localN || new Date(n.updatedAt) > new Date(localN.updatedAt || 0)) {
+                    await DB.put('notes', n).catch(() => {});
+                  }
                 }
               }
             }
@@ -633,12 +434,6 @@ const DriveCore = {
 
   async init() {
     this.loadConfig();
-    // Re-read token in case OAuth completed after initial load
-    const freshToken = localStorage.getItem('drive_token');
-    if (freshToken && !this.token) {
-      this.token = freshToken;
-      this.email = localStorage.getItem('drive_user_email') || '';
-    }
     if (!this.isConnected) {
       this.setStatus('disconnected', 'Drive: no conectado');
       return;
@@ -678,56 +473,18 @@ const DriveCore = {
    ARRANQUE AUTOMÁTICO
 ════════════════════════════════════════════ */
 window.addEventListener('DOMContentLoaded', () => {
-  // Init inicial
   setTimeout(() => DriveCore.init(), 800);
-
-  // Vigilar si el token aparece después (OAuth en misma pestaña)
-  let _watchCount = 0;
-  const _watchToken = setInterval(() => {
-    _watchCount++;
-    if (_watchCount > 30) { clearInterval(_watchToken); return; } // máx 30s
-    const token = localStorage.getItem('drive_token');
-    if (token && !DriveCore.token) {
-      // Token apareció — reconectar
-      DriveCore.loadConfig();
-      DriveCore.setStatus('connected', DriveCore.email || 'conectado');
-      if (!DB._driveCoreHooked) {
-        const origPut = DB.put.bind(DB);
-        DB.put = async (store, data) => {
-          const result = await origPut(store, data);
-          DriveCore.queuePush();
-          return result;
-        };
-        DB._driveCoreHooked = true;
-      }
-      clearInterval(_watchToken);
-      // Actualizar UI sidebar
-      const el = document.getElementById('drive-sidebar-status');
-      if (el) { el.textContent = '☁️ Drive: ' + (DriveCore.email || 'conectado'); el.style.color = 'rgba(41,182,200,.8)'; }
-    }
-  }, 1000);
 });
 
 /* Callback tras OAuth */
 window.__onDriveConnected = function(token, email) {
-  DriveCore.token        = token;
-  DriveCore.email        = email;
-  DriveCore.clientId     = localStorage.getItem('drive_client_id')     || DriveCore.clientId;
-  DriveCore.clientSecret = localStorage.getItem('drive_client_secret') || DriveCore.clientSecret;
+  DriveCore.token  = token;
+  DriveCore.email  = email;
   DriveCore.saveConfig();
   DriveCore.setStatus('connected', email);
-  // No llamar a init() otra vez para evitar pull automático en PC
-  // Solo interceptar DB.put si no está ya hookeado
-  if (!DB._driveCoreHooked) {
-    const origPut = DB.put.bind(DB);
-    DB.put = async (store, data) => {
-      const result = await origPut(store, data);
-      DriveCore.queuePush();
-      return result;
-    };
-    DB._driveCoreHooked = true;
-  }
-  setTimeout(() => DriveCore.push(() => {}).catch(() => {}), 2000);
+  DriveCore.init();
+  // Subir configuración inmediatamente para que otros dispositivos la tengan
+  setTimeout(() => DriveCore.push(() => {}).catch(() => {}), 1500);
 };
 
 /* Exponer para compatibilidad con drive-fix.js */
