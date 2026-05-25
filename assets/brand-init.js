@@ -631,8 +631,14 @@ document.addEventListener('DOMContentLoaded', () => {
 // Override the ContactsView.render with tabbed LOE view
 ContactsView.LOE_GROUPS = [
   {
+    tab: 'Promotores',
+    roles: ['Promotor'],
+    icon: '💼',
+    color: 'var(--yellow-corp)',
+  },
+  {
     tab: 'Técnicos',
-    roles: ['Promotor','Proyectista','Director de Obra','Director de Ejecución','Coordinador de Seguridad y Salud','Otros Técnicos'],
+    roles: ['Proyectista','Director de Obra','Director de Ejecución','Coordinador de Seguridad y Salud','Otros Técnicos'],
     icon: '📐',
     color: 'var(--cyan)',
   },
