@@ -266,6 +266,7 @@ document.addEventListener('DOMContentLoaded', function() {
               }).catch(function(){});
             }
 
+            if (typeof window.__onDriveConnected==='function') window.__onDriveConnected(localStorage.getItem('drive_token'),info.email);
             if (typeof App !== 'undefined') App.navigate('perfil');
             alert('✓ Google Drive conectado como ' + info.email);
           })
@@ -471,8 +472,13 @@ function addSyncButton() {
   };
 
   var checkSync = function() {
-    if (typeof Sync === 'undefined') { Toast.show('Módulo Sync no cargado','error'); return false; }
-    if (!Sync.isConnected) { Toast.show('No conectado a Drive — pulsa Conectar primero','error'); return false; }
+    var core = typeof DriveCore !== 'undefined' ? DriveCore : (typeof Sync !== 'undefined' ? Sync : null);
+    if (!core) { Toast.show('Módulo de sincronización no cargado','error'); return false; }
+    if (!core.isConnected) {
+      // Intentar recargar desde localStorage
+      if (typeof DriveCore !== 'undefined') DriveCore.loadConfig();
+      if (!core.isConnected) { Toast.show('No conectado a Drive — pulsa Conectar primero','error'); return false; }
+    }
     return true;
   };
 
