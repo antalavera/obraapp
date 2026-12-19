@@ -7,6 +7,45 @@ function fixConnectButton() {
   });
   if (!connectBtn || connectBtn.dataset.fixed) return;
   connectBtn.dataset.fixed = '1';
+
+  // Cargar Client ID y Client Secret desde el JSON que se descarga de Google Cloud (client_secret_….json),
+  // para no tener que teclearlos. El archivo se lee en el dispositivo; no se envía a ningún sitio.
+  if (!document.getElementById('drv-json-btn')) {
+    var jsonBtn = document.createElement('button');
+    jsonBtn.id = 'drv-json-btn';
+    jsonBtn.type = 'button';
+    jsonBtn.className = 'btn btn-secondary';
+    jsonBtn.textContent = '📄 Cargar credenciales (JSON de Google)';
+    var jsonInp = document.createElement('input');
+    jsonInp.type = 'file'; jsonInp.accept = '.json,application/json'; jsonInp.style.display = 'none';
+    jsonBtn.onclick = function() { jsonInp.value = ''; jsonInp.click(); };
+    jsonInp.onchange = function() {
+      var f = jsonInp.files && jsonInp.files[0]; if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function() {
+        try {
+          var txt = String(rd.result);
+          var end = txt.lastIndexOf('}}');                      // tolera notas añadidas a mano al final del archivo
+          var o = JSON.parse(end > 0 ? txt.slice(0, end + 2) : txt);
+          var c = o.web || o.installed;
+          if (!c || !c.client_id || !c.client_secret) throw new Error('el archivo no contiene client_id y client_secret');
+          var isPC = !!(window.electronAPI && window.electronAPI.isElectron);
+          if (isPC && o.web)        { if (!confirm('Este JSON es del cliente WEB (móvil y Surface). En el PC se usa el de tipo escritorio. ¿Cargarlo igualmente?')) return; }
+          if (!isPC && o.installed) { if (!confirm('Este JSON es del cliente de ESCRITORIO (PC). En móvil y Surface se usa el de tipo web. ¿Cargarlo igualmente?')) return; }
+          var i1 = document.getElementById('drive-client-id');
+          var i2 = document.getElementById('drv-client-secret') || document.getElementById('drive-client-secret');
+          if (i1) i1.value = c.client_id;
+          if (i2) i2.value = c.client_secret;
+          localStorage.setItem('drive_client_id', c.client_id);
+          localStorage.setItem('drive_client_secret', c.client_secret);
+          Toast.show('Credenciales cargadas (' + (o.web ? 'cliente web' : 'cliente de escritorio') + '). Pulsa «Conectar con Google».', 'success');
+        } catch (e) { Toast.show('No se pudo leer el JSON: ' + e.message, 'error'); }
+      };
+      rd.readAsText(f);
+    };
+    connectBtn.parentNode.insertBefore(jsonBtn, connectBtn);
+    connectBtn.parentNode.appendChild(jsonInp);
+  }
   connectBtn.onclick = function() {
     var id = (document.getElementById('drive-client-id')?.value || '').trim();
     var sc = (document.getElementById('drv-client-secret')?.value ||
