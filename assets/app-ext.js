@@ -81,7 +81,7 @@ async function generateAndDownloadPDF(eventId) {
     if (!window.jspdf) {
       await new Promise((res, rej) => {
         const s = document.createElement('script');
-        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+        s.src = 'assets/vendor/jspdf.umd.min.js';
         s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar jsPDF'));
         document.head.appendChild(s);
       });

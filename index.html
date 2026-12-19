@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
   <meta name="description" content="Antalavera Arquitectura — Gestión profesional de obras y reuniones">
   <meta name="theme-color" content="#29b6c8">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12,18 +12,7 @@
   <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
   <title>Antalavera Arquitectura</title>
   <link rel="stylesheet" href="assets/app.css">
-  <script>
-    // Limpiar Service Worker y caches antiguos al cargar
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(regs => {
-        regs.forEach(reg => reg.unregister());
-      });
-    }
-    if ('caches' in window) {
-      caches.keys().then(keys => keys.forEach(k => caches.delete(k)));
-    }
-  </script>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css">
 </head>
 <body>
 <div class="app-shell">
@@ -80,7 +69,7 @@
         <span class="nav-icon">📲</span><span class="nav-label">Instalar app</span>
       </button>
       <div id="drive-sidebar-status" style="font-size:10px;padding:6px 2px;color:rgba(255,255,255,.25);font-family:var(--mono)">☁️ Drive: no conectado</div>
-      <div style="font-size:9px;color:rgba(255,255,255,.12);padding:2px 2px;font-family:var(--mono)">ANTALAVERA ARQ. v2.0</div>
+      <div style="font-size:9px;color:rgba(255,255,255,.12);padding:2px 2px;font-family:var(--mono)"><span id="app-version">ANTALAVERA ARQ.</span></div>
     </div>
   </nav>
 
@@ -102,7 +91,8 @@
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="version.js"></script>
+<script src="assets/vendor/leaflet/leaflet.js"></script>
 <script src="assets/db.js"></script>
 <script src="assets/geo.js"></script>
 <script src="assets/dxf-viewer.js"></script>
@@ -131,12 +121,39 @@
     }
   })();
 
-  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+  // Versión visible (fuente única: version.js)
+  (function(){ var v=document.getElementById('app-version'); if(v) v.textContent='ANTALAVERA ARQ. v'+(self.APP_VERSION||'?')+' ('+(self.APP_BUILD||'')+')'; })();
+
+  // Service Worker: en móvil/web da funcionamiento sin red y actualización controlada.
+  // En el PC (Electron) NO se usa: allí los archivos se leen siempre del disco.
+  if ('serviceWorker' in navigator) {
+    if (window.electronAPI && window.electronAPI.isElectron) {
+      navigator.serviceWorker.getRegistrations().then(function(rs){ rs.forEach(function(r){ r.unregister(); }); });
+      if ('caches' in window) caches.keys().then(function(ks){ ks.forEach(function(k){ caches.delete(k); }); });
+    } else {
+      var hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register('sw.js').catch(function(e){ console.warn('SW', e); });
+      navigator.serviceWorker.addEventListener('controllerchange', function(){
+        if (!hadController) { hadController = true; return; }          // primera instalación: nada que avisar
+        var b = document.createElement('button');
+        b.textContent = '⬆️ Nueva versión instalada — toca para recargar';
+        b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;padding:14px;border:0;border-radius:10px;background:#29b6c8;color:#101112;font-weight:700;font-size:14px';
+        b.onclick = function(){ location.reload(); };
+        document.body.appendChild(b);
+      });
+    }
+  }
   if(window.innerWidth<=768) {
     var mmb = document.getElementById('mobile-menu-btn');
     if(mmb) mmb.style.display='flex';
   }
   if(window.location.hash.includes('access_token')&&window.opener) window.close();
 </script>
+  <script>
+    // El listado inicial de expedientes (datos de clientes) solo existe en el PC; no se publica en la web
+    if (window.electronAPI && window.electronAPI.isElectron) {
+      var _imp = document.createElement('script'); _imp.src = 'assets/importar_datos.js'; document.body.appendChild(_imp);
+    }
+  </script>
 </body>
 </html>

@@ -80,6 +80,29 @@ const DB = {
     });
   },
 
+  /* Escritura fiel: guarda el registro tal cual llega (NO toca createdAt/updatedAt). La usa la sincronización. */
+  async putRaw(store, data) {
+    return new Promise((resolve, reject) => {
+      if (!data.id) data.id = crypto.randomUUID();
+      try {
+        const req = this.tx(store, 'readwrite').put(data);
+        req.onsuccess = () => resolve(data);
+        req.onerror = () => reject(req.error);
+      } catch(e) { reject(e); }
+    });
+  },
+
+  /* Solo las claves de una tabla (no carga los binarios en memoria) */
+  async keys(store) {
+    return new Promise((resolve, reject) => {
+      try {
+        const req = this.tx(store).getAllKeys();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      } catch(e) { resolve([]); }
+    });
+  },
+
   async delete(store, id) {
     return new Promise((resolve, reject) => {
       try {

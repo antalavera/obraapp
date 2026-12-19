@@ -1794,8 +1794,9 @@ const App = {
       this._audioRecorder.ondataavailable=e=>{if(e.data.size>0)this._audioChunks.push(e.data);};
       this._audioRecorder.onstop=async()=>{
         stream.getTracks().forEach(t=>t.stop());
-        const dataUrl=await this.fileToDataUrl(new Blob(this._audioChunks,{type:'audio/webm'}));
-        const a=await DB.put('audios',{eventId:this.currentEventId,dataUrl,type:'audio/webm',transcript:''});
+        const realType=(this._audioRecorder.mimeType||mimeType||'audio/webm').split(';')[0];   // iOS graba audio/mp4: no etiquetarlo como webm
+        const dataUrl=await this.fileToDataUrl(new Blob(this._audioChunks,{type:realType}));
+        const a=await DB.put('audios',{eventId:this.currentEventId,dataUrl,type:realType,transcript:''});
         const list=document.getElementById('audio-list');if(list)list.insertBefore(this._buildAudioItem(a),list.firstChild);
         Toast.show('Audio guardado','success');
       };
@@ -2337,7 +2338,7 @@ antalavera@antalaveraarquitectura.com · 675 93 18 74`;
     Toast.show('Generando ZIP...');
     const ev=await DB.get('events',this.currentEventId);
     const [media,audios,files,notes]=await Promise.all([DB.getAll('media','eventId',this.currentEventId),DB.getAll('audios','eventId',this.currentEventId),DB.getAll('files','eventId',this.currentEventId),DB.getAll('notes','eventId',this.currentEventId)]);
-    if(!window.JSZip)await this.loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    if(!window.JSZip)await this.loadScript('assets/vendor/jszip.min.js');
     const zip=new JSZip();const fn=`${ev.project?ev.project+'_':''}${this.slugify(ev.title)}_${ev.date||'sin-fecha'}`;const folder=zip.folder(fn);
     folder.file('acta.txt',`EVENTO: ${ev.title}\nTipo: ${ev.type==='obra'?'Visita de obra':'Reunión'}\nFecha: ${ev.date||'—'}\nLugar: ${ev.location||'—'}\nProyecto: ${ev.project||'—'}\nParticipantes: ${(ev.participants||[]).join(', ')||'—'}\n`);
     if(notes[0]?.content)folder.file('notas.txt',notes[0].content);

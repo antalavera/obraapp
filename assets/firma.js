@@ -18,7 +18,7 @@ const Firma = {
   /* ─── Cargar librería PKCS12 si hace falta ─── */
   async loadPKILibs() {
     if (window.forge) return;
-    await App.loadScript('https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js');
+    await App.loadScript('assets/vendor/forge.min.js');
   },
 
   /* ─── Modal principal de firma ─── */
@@ -336,7 +336,7 @@ const Firma = {
   /* Genera el PDF del evento y devuelve un Blob (sin descargar) */
   async _generateEventPDF(eventId) {
     try {
-      if (!window.jspdf) await App.loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+      if (!window.jspdf) await App.loadScript('assets/vendor/jspdf.umd.min.js');
       const { jsPDF } = window.jspdf;
       const doc     = new jsPDF();
       const ev      = await DB.get('events', eventId);

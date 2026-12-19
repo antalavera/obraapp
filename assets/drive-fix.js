@@ -1,122 +1,23 @@
 /* DRIVE FIX — Solo reemplaza el onclick del boton Conectar */
 
 function fixConnectButton() {
-  // Buscar el boton "Conectar con Google" existente
-  var btns = document.querySelectorAll('button');
   var connectBtn = null;
-  btns.forEach(function(b) {
+  document.querySelectorAll('button').forEach(function(b) {
     if (b.textContent.includes('Conectar con Google')) connectBtn = b;
   });
   if (!connectBtn || connectBtn.dataset.fixed) return;
   connectBtn.dataset.fixed = '1';
-
   connectBtn.onclick = function() {
     var id = (document.getElementById('drive-client-id')?.value || '').trim();
     var sc = (document.getElementById('drv-client-secret')?.value ||
               document.getElementById('drive-client-secret')?.value || '').trim();
-
-    if (!id) { alert('Introduce el Client ID'); return; }
-    if (!sc) { alert('Introduce el Client Secret'); return; }
-
-    localStorage.setItem('drive_client_id',     id);
-    localStorage.setItem('drive_client_secret', sc);
-    localStorage.setItem('oauth_client_id',     id);  // backup key
-
-    // PKCE sincrono
-    var arr = new Uint8Array(32);
-    crypto.getRandomValues(arr);
-    var verifier = btoa(String.fromCharCode.apply(null, arr))
-      .replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
-    localStorage.setItem('oauth_verifier', verifier);
-
-    crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
-      .then(function(digest) {
-        var challenge = btoa(String.fromCharCode.apply(null, new Uint8Array(digest)))
-          .replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
-
-        // En Electron usamos el servidor local; en web usamos la URL actual
-        var isElectron = !!(window.electronAPI && window.electronAPI.isElectron);
-        var isGitHub   = window.location.hostname.includes('github.io');
-        var REDIRECT = isElectron
-          ? 'http://127.0.0.1:3737'
-          : isGitHub
-            ? 'https://antalavera.github.io/obraapp/'
-            : window.location.origin;
-
-        var SCOPES = 'https://www.googleapis.com/auth/drive.file '
-                   + 'https://www.googleapis.com/auth/gmail.send '
-                   + 'https://www.googleapis.com/auth/userinfo.email';
-
-        var authUrl = 'https://accounts.google.com/o/oauth2/v2/auth'
-          + '?client_id='             + encodeURIComponent(id)
-          + '&redirect_uri='          + encodeURIComponent(REDIRECT)
-          + '&response_type=code'
-          + '&scope='                 + encodeURIComponent(SCOPES)
-          + '&code_challenge='        + challenge
-          + '&code_challenge_method=S256'
-          + '&access_type=offline'
-          + '&prompt=consent';
-
-        window.__oauthCode = function(code) {
-          fetch('https://oauth2.googleapis.com/token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'client_id='      + encodeURIComponent(id)
-                + '&client_secret=' + encodeURIComponent(sc)
-                + '&code='          + encodeURIComponent(code)
-                + '&code_verifier=' + encodeURIComponent(localStorage.getItem('oauth_verifier') || '')
-                + '&redirect_uri='  + encodeURIComponent(REDIRECT)
-                + '&grant_type=authorization_code'
-          })
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            if (data.error) { alert('Error: ' + data.error + ' - ' + (data.error_description||'')); return; }
-            localStorage.setItem('drive_token', data.access_token);
-            localStorage.setItem('drive_token_ts', String(Date.now() + (data.expires_in||3600)*1000));
-            if (data.refresh_token) localStorage.setItem('drive_refresh_token', data.refresh_token);
-            return fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-              headers: { Authorization: 'Bearer ' + data.access_token }
-            });
-          })
-          .then(function(r) { return r && r.json(); })
-          .then(function(info) {
-            if (!info) return;
-            localStorage.setItem('drive_user_email', info.email || '');
-            // Notificar a DriveCore
-            if (typeof window.__onDriveConnected === 'function') {
-              window.__onDriveConnected(localStorage.getItem('drive_token'), info.email);
-            }
-            // Actualizar estado en sidebar
-            var sidebarStatus = document.getElementById('drive-sidebar-status');
-            if (sidebarStatus) sidebarStatus.textContent = '\u2601\ufe0f ' + info.email;
-            // Recargar perfil para mostrar conectado
-            App.navigate('perfil');
-          })
-          .catch(function(e) { alert('Error: ' + e.message); });
-        };
-
-        if (isElectron && typeof window.electronAPI.oauthStart === 'function') {
-          // Electron: servidor local captura el código
-          window.electronAPI.oauthStart({ authUrl: authUrl })
-            .catch(function(e) { alert('Error IPC: ' + e.message); });
-        } else {
-          // Web/Android: redirigir a Google y volver
-          // Guardar estado para recuperar al volver
-          localStorage.setItem('oauth_pending', '1');
-          localStorage.setItem('oauth_redirect', window.location.href);
-          // En móvil los popups están bloqueados — redirigir directamente
-          window.location.href = authUrl;
-        }
-      })
-      .catch(function(e) { alert('Error PKCE: ' + e.message); });
+    DriveCore.connect(id, sc).catch(function(e) { Toast.show(e.message, 'error'); });
   };
 }
 
 function showDriveStatus() {
   var email = localStorage.getItem('drive_user_email');
-  var token = localStorage.getItem('drive_token');
-  var tokenTs = parseInt(localStorage.getItem('drive_token_ts') || '0');
-  var connected = !!(token && tokenTs > Date.now() && email);
+  var connected = typeof DriveCore !== 'undefined' && DriveCore.isConnected;   // mismo criterio que el motor de sincronización
 
   // Buscar el panel de Drive (el div.card que contiene drive-client-id)
   var clientIdInput = document.getElementById('drive-client-id');
@@ -186,101 +87,7 @@ var _dObs = new MutationObserver(function() {
 document.addEventListener('DOMContentLoaded', function() {
   _dObs.observe(document.body, { childList: true, subtree: true });
 
-  // Procesar codigo OAuth pendiente (vuelta de redireccion en movil/web)
-  var pendingCode = localStorage.getItem('oauth_code_pending');
-  if (pendingCode) {
-    localStorage.removeItem('oauth_code_pending');
-    // Esperar a que la app arranque y luego procesar
-    setTimeout(function() {
-      if (window.__oauthCode) {
-        window.__oauthCode(pendingCode);
-      } else {
-        // Reconstruir el handler con datos guardados
-        var id = localStorage.getItem('oauth_client_id') || localStorage.getItem('drive_client_id') || '';
-        var sc = localStorage.getItem('drive_client_secret') || '';
-        var verifier = localStorage.getItem('oauth_verifier') || '';
-        var isGitHub2  = window.location.hostname.includes('github.io');
-        var REDIRECT = isGitHub2 ? 'https://antalavera.github.io/obraapp/' : window.location.origin;
-
-        // Debug info visible
-        console.log('[OAuth] pendingCode found, id:', !!id, 'sc:', !!sc, 'verifier:', !!verifier, 'redirect:', REDIRECT);
-
-        if (!id || !sc) {
-          var msg = 'No se encontraron las credenciales de Google. Ve a Perfil del estudio e introduce Client ID y Client Secret antes de conectar.';
-          Toast && Toast.show(msg, 'error');
-          alert(msg);
-          return;
-        }
-        if (!verifier) {
-          var msg2 = 'Error de sesión OAuth. Inténtalo de nuevo desde Perfil del estudio.';
-          Toast && Toast.show(msg2, 'error');
-          return;
-        }
-        if (id && sc && verifier) {
-          fetch('https://oauth2.googleapis.com/token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'client_id='      + encodeURIComponent(id)
-                + '&client_secret=' + encodeURIComponent(sc)
-                + '&code='          + encodeURIComponent(pendingCode)
-                + '&code_verifier=' + encodeURIComponent(verifier)
-                + '&redirect_uri='  + encodeURIComponent(REDIRECT)
-                + '&grant_type=authorization_code'
-          })
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            if (data.error) { alert('Error Drive: ' + data.error); return; }
-            localStorage.setItem('drive_token', data.access_token);
-            localStorage.setItem('drive_token_ts', String(Date.now() + (data.expires_in||3600)*1000));
-            if (data.refresh_token) localStorage.setItem('drive_refresh_token', data.refresh_token);
-            return fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-              headers: { Authorization: 'Bearer ' + data.access_token }
-            });
-          })
-          .then(function(r) { return r && r.json(); })
-          .then(function(info) {
-            if (!info) return;
-            localStorage.setItem('drive_user_email', info.email || '');
-
-            var sidebarStatus = document.getElementById('drive-sidebar-status');
-            if (sidebarStatus) {
-              sidebarStatus.textContent = '☁️ Drive: ' + info.email;
-              sidebarStatus.style.color = 'rgba(41,182,200,.8)';
-            }
-
-            if (typeof DriveDB !== 'undefined') {
-              DriveDB.accessToken   = localStorage.getItem('drive_token');
-              DriveDB.userEmail     = info.email;
-              DriveDB.CLIENT_ID     = localStorage.getItem('drive_client_id') || '';
-              DriveDB.CLIENT_SECRET = localStorage.getItem('drive_client_secret') || '';
-              DriveDB.ensureFolders().then(function() {
-                return DB.getAll('events');
-              }).then(function(events) {
-                if (!events || !events.length) return;
-                var chain = Promise.resolve();
-                events.forEach(function(ev) {
-                  chain = chain.then(function() {
-                    return DriveDB.pushEvent(ev.id, function(){}).catch(function(){});
-                  });
-                });
-                return chain;
-              }).then(function() {
-                return DriveDB.pushContacts().catch(function(){});
-              }).catch(function(){});
-            }
-
-            // Activar DriveCore
-            if (typeof window.__onDriveConnected === 'function') {
-              window.__onDriveConnected(localStorage.getItem('drive_token'), info.email);
-            }
-            if (typeof App !== 'undefined') App.navigate('perfil');
-            alert('✓ Google Drive conectado como ' + info.email);
-          })
-          .catch(function(e) { alert('Error OAuth: ' + e.message); });
-        }
-      }
-    }, 3000);
-  }
+  // El código OAuth pendiente lo procesa DriveCore.init()
 });
 
 /* ── Panel de diagnóstico y limpieza de datos ── */
@@ -438,110 +245,66 @@ window.diagCleanOrphans = async function() {
 function addSyncButton() {
   if (document.getElementById('drv-sync-btn')) return;
   var clientIdInput = document.getElementById('drive-client-id');
-  var mainContent   = document.getElementById('main-content');
-  if (!clientIdInput && !mainContent) return;
-  var card = clientIdInput
-    ? (clientIdInput.closest('.card') || clientIdInput.parentNode)
-    : mainContent;
+  if (!clientIdInput) return;
+  var card = clientIdInput.closest('.card') || clientIdInput.parentNode;
   if (!card) return;
 
-  // Contenedor con dos botones
   var wrap = document.createElement('div');
   wrap.id = 'drv-sync-wrap';
   wrap.style.cssText = 'margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px';
 
-  // Botón SUBIR (Push)
-  var btnUp = document.createElement('button');
-  btnUp.id = 'drv-sync-btn';
-  btnUp.className = 'btn btn-primary';
-  btnUp.innerHTML = '↑ Subir a Drive';
-  btnUp.title = 'Sube todos los datos locales a Google Drive (no borra nada de Drive)';
+  var btnSync = document.createElement('button');
+  btnSync.id = 'drv-sync-btn';
+  btnSync.className = 'btn btn-primary';
+  btnSync.textContent = '🔄 Sincronizar ahora';
+  btnSync.title = 'Fusiona este dispositivo con Drive: sube lo nuevo de aquí y baja lo nuevo de los demás';
 
-  // Botón DESCARGAR (Pull)
-  var btnDown = document.createElement('button');
-  btnDown.id = 'drv-pull-btn';
-  btnDown.className = 'btn btn-secondary';
-  btnDown.innerHTML = '↓ Descargar de Drive';
-  btnDown.title = 'Descarga desde Google Drive lo que no tengas en local (no borra nada local)';
+  var btnBackup = document.createElement('button');
+  btnBackup.id = 'drv-backup-btn';
+  btnBackup.className = 'btn btn-secondary';
+  btnBackup.textContent = '💾 Copia local (JSON)';
+  btnBackup.title = 'Descarga TODOS los datos de este dispositivo (con fotos, audios y archivos) en un único fichero. No necesita Drive.';
 
-  // Log compartido
-  var getLog = function() {
-    var log = document.getElementById('drv-log');
-    if (!log) {
-      log = document.createElement('div');
-      log.id = 'drv-log';
-      log.style.cssText = 'margin-top:8px;font-size:11px;font-family:monospace;color:var(--text3);max-height:180px;overflow-y:auto;background:var(--bg);padding:8px;border-radius:6px;grid-column:1/-1';
-      wrap.appendChild(log);
-    }
-    log.innerHTML = '';
-    return log;
-  };
+  var log = document.createElement('div');
+  log.id = 'drv-log';
+  log.style.cssText = 'font-size:11px;font-family:monospace;color:var(--text3);max-height:220px;overflow-y:auto;background:var(--bg);padding:8px;border-radius:6px;grid-column:1/-1;display:none;white-space:pre-wrap';
+  var addLog = function(msg) { log.style.display = ''; log.textContent += msg + '\n'; log.scrollTop = log.scrollHeight; };
 
-  var checkSync = function() {
-    // Usar DriveCore si está disponible, sino Sync
-    var core = typeof DriveCore !== 'undefined' ? DriveCore : (typeof Sync !== 'undefined' ? Sync : null);
-    if (!core) { Toast.show('Módulo de sincronización no cargado','error'); return false; }
-    // Verificar también el token en localStorage directamente
-    var hasToken = !!(localStorage.getItem('drive_token'));
-    if (!core.isConnected && hasToken) {
-      // Token existe pero DriveCore no lo tiene cargado - recargar
-      if (typeof DriveCore !== 'undefined') DriveCore.loadConfig();
-    }
-    var connected = typeof DriveCore !== 'undefined' ? DriveCore.isConnected : core.isConnected;
-    if (!connected) { Toast.show('No conectado a Drive — pulsa Conectar primero','error'); return false; }
-    return true;
-  };
+  var lblDl = document.createElement('label');
+  lblDl.style.cssText = 'grid-column:1/-1;font-size:12px;color:var(--text2);display:flex;gap:8px;align-items:center';
+  var chk = document.createElement('input');
+  chk.type = 'checkbox';
+  chk.checked = localStorage.getItem('sync3_download_blobs') !== '0';
+  chk.onchange = function() { localStorage.setItem('sync3_download_blobs', chk.checked ? '1' : '0'); if (chk.checked) { DriveCore.recheckBlobs(); DriveCore.queue(500); } };
+  lblDl.appendChild(chk);
+  lblDl.appendChild(document.createTextNode('Descargar en este dispositivo las fotos, audios y archivos de los demás'));
 
-  // ── PUSH ──
-  btnUp.onclick = async function() {
-    if (!checkSync()) return;
-    btnUp.disabled = btnDown.disabled = true;
-    btnUp.textContent = '⏳ Subiendo...';
-    var log = getLog();
-    var addLog = function(msg) { log.innerHTML += msg + '<br>'; log.scrollTop = log.scrollHeight; };
+  btnSync.onclick = async function() {
+    if (!DriveCore.isConnected) { Toast.show('No conectado a Drive — pulsa Conectar primero', 'error'); return; }
+    btnSync.disabled = true; btnSync.textContent = '⏳ Sincronizando…'; log.textContent = '';
     try {
-      var ev = await DB.getAll('events').catch(function(){return [];});
-      var pr = await DB.getAll('projects').catch(function(){return [];});
-      addLog('↑ Subiendo ' + pr.length + ' proyectos, ' + ev.length + ' eventos...');
-      const s1 = typeof DriveCore !== 'undefined' ? DriveCore : Sync;
-      await s1.push(function(msg) { addLog('  ' + msg); });
-      addLog('✅ Subida completada');
-      Toast.show('Datos subidos a Drive ✓', 'success');
-    } catch(e) {
-      addLog('❌ Error: ' + e.message);
-      Toast.show('Error al subir: ' + e.message, 'error');
-    }
-    btnUp.textContent = '↑ Subir a Drive';
-    btnUp.disabled = btnDown.disabled = false;
+      var r = await DriveCore.sync(addLog);
+      if (r && r.skipped) Toast.show('Sincronización no iniciada: ' + r.skipped, 'error');
+      else Toast.show('Sincronizado con Drive ✓', 'success');
+    } catch(e) { Toast.show('Error de sincronización: ' + e.message, 'error'); }
+    btnSync.textContent = '🔄 Sincronizar ahora'; btnSync.disabled = false;
   };
 
-  // ── PULL ──
-  btnDown.onclick = async function() {
-    if (!checkSync()) return;
-    var confirmed = confirm('Descargar desde Drive: importara lo que no tengas en local. NO borra nada local. Continuar?');
-    if (!confirmed) return;
-    btnUp.disabled = btnDown.disabled = true;
-    btnDown.textContent = '⏳ Descargando...';
-    var log = getLog();
-    var addLog = function(msg) { log.innerHTML += msg + '<br>'; log.scrollTop = log.scrollHeight; };
+  btnBackup.onclick = async function() {
+    btnBackup.disabled = true; btnBackup.textContent = '⏳ Generando…';
     try {
-      addLog('↓ Leyendo datos desde Drive...');
-      const s2 = typeof DriveCore !== 'undefined' ? DriveCore : Sync;
-      await s2.pull(function(msg) { addLog('  ' + msg); });
-      addLog('✅ Descarga completada');
-      Toast.show('Datos descargados desde Drive ✓', 'success');
-      setTimeout(function() {
-        if (typeof App !== 'undefined') App.navigate(App.currentView);
-      }, 1500);
-    } catch(e) {
-      addLog('❌ Error: ' + e.message);
-      Toast.show('Error al descargar: ' + e.message, 'error');
-    }
-    btnDown.textContent = '↓ Descargar de Drive';
-    btnUp.disabled = btnDown.disabled = false;
+      var bytes = await DriveCore.exportBackup();
+      Toast.show('Copia generada (' + (bytes / 1048576).toFixed(1) + ' MB) — revisa Descargas', 'success');
+    } catch(e) { Toast.show('Error al generar la copia: ' + e.message, 'error'); }
+    btnBackup.textContent = '💾 Copia local (JSON)'; btnBackup.disabled = false;
   };
 
-  // Botón limpiar datos huérfanos
+  wrap.appendChild(btnSync);
+  wrap.appendChild(btnBackup);
+  wrap.appendChild(lblDl);
+  wrap.appendChild(log);
+  card.appendChild(wrap);
+
   var btnClean = document.createElement('button');
   btnClean.className = 'btn btn-ghost';
   btnClean.style.cssText = 'margin-top:6px;width:100%;font-size:12px;color:var(--text3)';
@@ -553,13 +316,8 @@ function addSyncButton() {
       if (typeof App !== 'undefined') App.navigate(App.currentView);
     }
   };
-
-  wrap.appendChild(btnUp);
-  wrap.appendChild(btnDown);
-  card.appendChild(wrap);
   card.appendChild(btnClean);
 
-  // Panel de diagnóstico — ver y limpiar BD local
   var btnDiag = document.createElement('button');
   btnDiag.className = 'btn btn-ghost';
   btnDiag.style.cssText = 'margin-top:4px;width:100%;font-size:12px;color:var(--text3)';

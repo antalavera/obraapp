@@ -187,6 +187,7 @@ const Drive = {
 
   /* ─── Panel de configuración Drive ─── */
   desconectar() {
+    if (typeof DriveCore !== 'undefined') DriveCore.disconnect();
     ['drive_token','drive_token_ts','drive_user_email','drive_user_name','drive_root_id','drive_db_folder_id'].forEach(k => localStorage.removeItem(k));
     if (typeof DriveDB !== 'undefined') { DriveDB.accessToken = null; DriveDB.rootId = null; }
     Toast.show('Desconectado de Google Drive');
@@ -329,6 +330,7 @@ const Estudio = {
   },
 
   desconectarDrive() {
+    if (typeof DriveCore !== 'undefined') DriveCore.disconnect();
     ['drive_token','drive_token_ts','drive_user_email','drive_user_name'].forEach(k => localStorage.removeItem(k));
     if (typeof DriveDB !== 'undefined') { DriveDB.accessToken = null; }
     Toast.show('Desconectado de Google Drive');

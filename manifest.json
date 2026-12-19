@@ -2,11 +2,11 @@
   "name": "ObraApp — Gestión de Obras y Reuniones",
   "short_name": "ObraApp",
   "description": "Gestión y control de visitas de obra y reuniones de trabajo",
-  "start_url": "/obraapp/",
+  "start_url": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f0f2f5",
-  "theme_color": "#f97316",
+  "background_color": "#1e1f21",
+  "theme_color": "#29b6c8",
   "icons": [
     {
       "src": "assets/icons/icon-192.png",
@@ -30,15 +30,16 @@
     {
       "name": "Nueva visita de obra",
       "short_name": "Nueva obra",
-      "url": "/#new-obra",
+      "url": "./#new-obra",
       "description": "Crear nueva visita de obra"
     },
     {
       "name": "Nueva reunión",
       "short_name": "Reunión",
-      "url": "/#new-reunion",
+      "url": "./#new-reunion",
       "description": "Crear nueva reunión"
     }
   ],
-  "scope": "/obraapp/"
+  "id": "./",
+  "scope": "./"
 }
