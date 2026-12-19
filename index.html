@@ -132,7 +132,13 @@
       if ('caches' in window) caches.keys().then(function(ks){ ks.forEach(function(k){ caches.delete(k); }); });
     } else {
       var hadController = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.register('sw.js').catch(function(e){ console.warn('SW', e); });
+      // updateViaCache:'none' → version.js y sw.js se comprueban siempre contra el servidor (sin la caché de 10 min de GitHub)
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function(reg){
+        var check = function(){ if (navigator.onLine) reg.update().catch(function(){}); };
+        check();
+        document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'visible') check(); });
+        setInterval(check, 15 * 60000);
+      }).catch(function(e){ console.warn('SW', e); });
       navigator.serviceWorker.addEventListener('controllerchange', function(){
         if (!hadController) { hadController = true; return; }          // primera instalación: nada que avisar
         var b = document.createElement('button');
