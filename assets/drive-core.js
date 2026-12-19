@@ -375,11 +375,17 @@ const DriveCore = {
       this.setStatus('syncing', 'Sincronizando…');
       const rootId = this._rootId = await this._folder('root', this.ROOT, null);
       const dirId  = await this._folder('sync', this.SYNC_DIR, rootId);
+      log('Cuenta: ' + (this.email || '?') + ' · dispositivo: ' + this.getDevice() + ' · versión ' + (self.APP_VERSION || '') + ' ' + (self.APP_BUILD || ''));
+      log('Carpeta en Drive: https://drive.google.com/drive/folders/' + rootId);
       const remote = await this._remoteFiles(dirId);
+      const phase = t => { log('· ' + t); this.setStatus('syncing', t + '…'); };
+      phase('Respaldo inicial');
       await this._initialSnapshot(log);
 
-      for (const coll of this.COLLECTIONS) await this._retryConflict(() => this._syncCollection(coll, dirId, remote, sum, log), dirId, remote);
+      for (const coll of this.COLLECTIONS) { phase('Tabla ' + coll); await this._retryConflict(() => this._syncCollection(coll, dirId, remote, sum, log), dirId, remote); }
+      phase('Perfil del estudio');
       await this._retryConflict(() => this._syncConfig(dirId, remote, log), dirId, remote);
+      phase('Fotos, audios y archivos');
       await this._syncBlobs(rootId, dirId, remote, sum, log);
 
       const st = this._state(); st.lastSync = new Date().toISOString(); this._saveState(st);
@@ -600,6 +606,7 @@ const DriveCore = {
 
     const isBlobKey = k => this.BLOB_STORES.includes(k.split('|')[0]);
     let dirtyKeys = Object.keys(this._dirty()).filter(isBlobKey);
+    log('  pendientes de subir: ' + dirtyKeys.length + ' · en este dispositivo: ' + (await Promise.all(this.BLOB_STORES.map(async s => s + ' ' + (await DB.keys(s)).length))).join(', '));
     const tombKeys = Object.keys(this._tombs()).filter(isBlobKey);
     let r = remote[name];
     if (!dirtyKeys.length && !tombKeys.length && (!r || st.files[name]?.md5 === r.md5)) return;
