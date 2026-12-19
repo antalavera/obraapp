@@ -340,3 +340,36 @@ body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
 
 #mobile-menu-btn{display:none}
 @media(max-width:768px){#mobile-menu-btn{display:flex !important}}
+
+
+/* ═══════════════════════════════════════════════════════════════
+   v3 — MÓVIL: menú lateral fuera de pantalla también en apaisado,
+   y nada más ancho que la pantalla en vertical
+   ═══════════════════════════════════════════════════════════════ */
+#sidebar-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:199}
+
+/* Teléfono apaisado y tabletas estrechas (hasta 1024 px): el menú no ocupa sitio, se abre con ☰ */
+@media(max-width:1024px){
+  .sidebar{position:fixed;left:-100%;top:0;height:100vh;height:100dvh;width:80vw;max-width:280px;min-width:0;transition:left .25s;z-index:200;overflow-y:auto}
+  .sidebar.collapsed{width:80vw;max-width:280px;min-width:0}
+  .sidebar.mobile-open{left:0;box-shadow:4px 0 20px rgba(0,0,0,.5)}
+  .sidebar-toggle{display:none}
+  #mobile-menu-btn{display:flex !important}
+  .main{min-width:0;width:100%}
+}
+
+/* Teléfono en vertical: todo el contenido cabe en el ancho */
+@media(max-width:768px){
+  html,body{max-width:100%;overflow-x:hidden}
+  .content{overflow-x:hidden}
+  .content [style*="minmax("]{grid-template-columns:1fr !important}
+  .content [style*="display:flex"]{flex-wrap:wrap}
+  .content table{display:block;overflow-x:auto;max-width:100%}
+  .content input,.content select,.content textarea,.content .search-box{max-width:100%}
+  .content img,.content video,.content canvas{max-width:100%}
+  .card,.event-card{min-width:0;overflow-wrap:anywhere}
+  .topbar-title{flex:0 1 auto;min-width:56px}
+  .topbar-actions{flex:1 1 auto;min-width:0;overflow-x:auto;justify-content:flex-end;-webkit-overflow-scrolling:touch}
+  .topbar-actions::-webkit-scrollbar{display:none}
+  .topbar-actions .btn{flex-shrink:0}
+}

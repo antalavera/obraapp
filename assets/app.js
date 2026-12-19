@@ -249,7 +249,13 @@ const App = {
     content.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px" id="projects-grid"></div>
       ${projects.length===0?`<div class="empty-state"><div class="empty-icon">🏗️</div><div class="empty-title">Sin proyectos</div><button class="btn btn-primary" onclick="App.navigate('project-new')">＋ Crear proyecto</button></div>`:''}`;
     const grid = document.getElementById('projects-grid');
-    [...projects].sort((a,b)=>(a.nombre||a.name||'').localeCompare(b.nombre||b.name||'')).forEach(p => {
+    // Orden por referencia de expediente (AAAA NN), el más reciente primero; sin referencia, al final por nombre
+    const _ref = p => (p.referencia||p.expediente||'').trim();
+    [...projects].sort((a,b)=>{
+      const ra=_ref(a), rb=_ref(b);
+      if (!ra !== !rb) return ra ? -1 : 1;
+      return rb.localeCompare(ra, 'es', {numeric:true}) || (a.nombre||a.name||'').localeCompare(b.nombre||b.name||'');
+    }).forEach(p => {
       const card = this._buildProjectCard(p, events.filter(e=>e.projectId===p.id).length);
       grid.appendChild(card);
     });

@@ -73,6 +73,9 @@
     </div>
   </nav>
 
+  <!-- Fondo que cierra el menú lateral al tocar fuera (móvil) -->
+  <div id="sidebar-overlay"></div>
+
   <!-- MAIN -->
   <div class="main">
     <div class="topbar">
@@ -149,10 +152,9 @@
       });
     }
   }
-  if(window.innerWidth<=768) {
-    var mmb = document.getElementById('mobile-menu-btn');
-    if(mmb) mmb.style.display='flex';
-  }
+  // Cerrar el menú lateral al tocar fuera (la visibilidad del botón ☰ la decide app.css)
+  (function(){ var ov=document.getElementById('sidebar-overlay'); if(!ov) return;
+    ov.addEventListener('click', function(){ document.getElementById('sidebar').classList.remove('mobile-open'); ov.style.display='none'; }); })();
   if(window.location.hash.includes('access_token')&&window.opener) window.close();
 </script>
   <script>
