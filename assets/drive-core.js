@@ -612,7 +612,10 @@ const DriveCore = {
     log('  pendientes de subir: ' + dirtyKeys.length + ' · en este dispositivo: ' + (await Promise.all(this.BLOB_STORES.map(async s => s + ' ' + (await DB.keys(s)).length))).join(', '));
     const tombKeys = Object.keys(this._tombs()).filter(isBlobKey);
     let r = remote[name];
-    if (!dirtyKeys.length && !tombKeys.length && (!r || st.files[name]?.md5 === r.md5)) return;
+    if (!dirtyKeys.length && !tombKeys.length && (!r || st.files[name]?.md5 === r.md5)) {
+      if (this._subs.length) await this._verifyBlobs(r, km, log);     // sincronización manual: comprobar contra Drive qué hay realmente
+      return;
+    }
 
     let index = r ? ((await this._downloadJson(r.id)).records || {}) : {};
     let changed = false, sinceSave = 0;
@@ -731,6 +734,34 @@ const DriveCore = {
 
   /* Obliga a repasar el índice de binarios en la próxima sincronización */
   recheckBlobs() { const s = this._state(); delete s.files['media_index.json']; this._saveState(s); },
+
+  /* Comprobación real contra Drive (solo al pulsar el botón): qué consta en el índice y si los archivos existen */
+  async _verifyBlobs(r, km, log) {
+    try {
+      if (!r) { log('  Verificación: en Drive todavía no hay índice de archivos (media_index.json)'); return; }
+      const index = (await this._downloadJson(r.id)).records || {};
+      const all = Object.values(index).filter(x => !x._deleted);
+      const withFile = all.filter(x => x.fileId), noFile = all.filter(x => !x.fileId);
+      log('  Verificación en Drive: ' + withFile.length + ' con archivo subido · ' + noFile.length + ' sin archivo (solo ficha)');
+      const sample = withFile.length ? [withFile[0], withFile[withFile.length - 1]] : [];
+      for (const x of sample) {
+        try {
+          const f = await this.api('GET', 'https://www.googleapis.com/drive/v3/files/' + x.fileId + '?fields=name,size,trashed');
+          log('   · existe en Drive: ' + f.name + ' (' + Math.round((f.size || 0) / 1024) + ' KB)' + (f.trashed ? ' — EN LA PAPELERA' : ''));
+        } catch (e) { log('   · ⚠️ no se encuentra en Drive el archivo ' + x.fileId + ': ' + e.message); }
+      }
+      if (noFile.length) {                                             // diagnóstico: cómo está guardado un registro sin binario
+        const x = noFile[0], k = km[x.store] && km[x.store][String(x.id)];
+        const rec = k !== undefined ? await DB.get(x.store, k) : null;
+        if (rec) log('   · campos del registro local (' + x.store + '): ' + Object.keys(rec).map(f => {
+          const v = rec[f], t = v === null ? 'null' : (typeof Blob !== 'undefined' && v instanceof Blob) ? 'Blob' : (v instanceof ArrayBuffer) ? 'ArrayBuffer' : Array.isArray(v) ? 'array' : typeof v;
+          const n = typeof v === 'string' ? v.length : (v && (v.size || v.byteLength || v.length)) || '';
+          return f + ':' + t + (n ? '[' + n + ']' : '') + (typeof v === 'string' && v.length > 200 ? '«' + v.slice(0, 22) + '…»' : '');
+        }).join(', '));
+        else log('   · el registro ' + x.id + ' (tipo de clave: ' + typeof x.id + ') no se puede leer en este dispositivo');
+      }
+    } catch (e) { log('  ⚠️ verificación: ' + e.message); }
+  },
 
   /* ════════════════════════ disparadores ════════════════════════ */
 
