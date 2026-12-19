@@ -44,7 +44,7 @@ const DriveCore = {
   _ls(k, d)  { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   _lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('[DriveCore] localStorage', k, e.message); } },
   _ts(r)     { const t = r && r.updatedAt ? Date.parse(r.updatedAt) : 0; return isNaN(t) ? 0 : t; },
-  _id8(id)   { return String(id || '').replace(/-/g, '').slice(0, 8); },
+  _id8(id)   { const t = String(id == null ? '' : id); return /^\d+$/.test(t) ? t.slice(-8) : t.replace(/-/g, '').slice(0, 8); },   // ids numéricos antiguos: los últimos dígitos son los que distinguen
   _safe(s)   { return String(s || '').replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80); },
   _q(s)      { return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"); },
   _sleep(ms) { return new Promise(r => setTimeout(r, ms)); },
@@ -497,7 +497,7 @@ const DriveCore = {
       }
       out[id] = R;
       if (R._deleted) {
-        if (L && !L._deleted) { losers.push({ from: this.getDevice(), record: L, reason: 'borrado en otro dispositivo' }); todo.push(() => this._rawDelete(coll, id).catch(() => {})); removed++; }
+        if (L && !L._deleted) { losers.push({ from: this.getDevice(), record: L, reason: 'borrado en otro dispositivo' }); todo.push(() => this._rawDelete(coll, L.id).catch(() => {})); removed++; }
       } else if (!L || L._deleted || force === 'R' || this._ts(R) > this._ts(L)) {
         if (bothLive) losers.push({ from: this.getDevice(), record: L });
         todo.push(() => this._rawPut(coll, R)); down++;
@@ -597,11 +597,14 @@ const DriveCore = {
     const name = 'media_index.json';
     const st = this._state();
 
-    if (!st.blobScan) {                                         // primera vez: todo lo local está pendiente de subir
-      const d = this._dirty();
-      for (const s of this.BLOB_STORES) for (const id of await DB.keys(s)) d[s + '|' + id] = 1;
-      this._lsSet('sync3_dirty', d);
-      const s2 = this._state(); s2.blobScan = true; this._saveState(s2);
+    // Claves reales de la BD (pueden ser numéricas en datos antiguos): texto → clave original
+    const km = {};
+    for (const s of this.BLOB_STORES) { km[s] = {}; for (const k of await DB.keys(s)) km[s][String(k)] = k; }
+    // Autorreparación: todo binario local que no conste como sincronizado queda pendiente de subir
+    {
+      const known = this._ls('sync3_blobmeta', {}), d = this._dirty(); let add = 0;
+      for (const s of this.BLOB_STORES) for (const id in km[s]) if (!known[id] && !d[s + '|' + id]) { d[s + '|' + id] = 1; add++; }
+      if (add) this._lsSet('sync3_dirty', d);
     }
 
     const isBlobKey = k => this.BLOB_STORES.includes(k.split('|')[0]);
@@ -636,13 +639,13 @@ const DriveCore = {
     };
 
     /* A) local → Drive */
-    let n = 0;
+    let n = 0, unreadable = 0;
     for (const key of dirtyKeys) {
       const [store, id] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
       const undirty = () => { const d = this._dirty(); delete d[key]; this._lsSet('sync3_dirty', d); };
       try {
-        const rec = await DB.get(store, id);
-        if (!rec) { undirty(); continue; }
+        const rec = id in km[store] ? await DB.get(store, km[store][id]) : null;
+        if (!rec) { undirty(); unreadable++; continue; }
         const R = index[id];
         if (R && this._ts(R) > this._ts(rec)) { undirty(); continue; }            // Drive tiene algo más nuevo: lo resuelve el paso C
         const rev = this._rev(rec.dataUrl);
@@ -671,6 +674,8 @@ const DriveCore = {
       }
     }
 
+    if (unreadable) log('  ⚠️ ' + unreadable + ' elementos marcados como pendientes ya no existen en este dispositivo');
+
     /* B) borrados locales → lápida en el índice + papelera de Drive */
     for (const key of tombKeys) {
       const id = key.slice(key.indexOf('|') + 1), store = key.slice(0, key.indexOf('|')), ts = this._tombs()[key];
@@ -686,7 +691,8 @@ const DriveCore = {
     /* C) Drive → local */
     const wantBlobs = localStorage.getItem('sync3_download_blobs') !== '0';
     const have = {};
-    for (const s of this.BLOB_STORES) have[s] = new Set(await DB.keys(s));
+    for (const s of this.BLOB_STORES) have[s] = new Set((await DB.keys(s)).map(String));
+    const realKey = (store, id) => (km[store] && id in km[store]) ? km[store][id] : id;
     const stillDirty = this._dirty();
     let failedDown = 0;
     for (const id in index) {
@@ -694,13 +700,13 @@ const DriveCore = {
       if (!this.BLOB_STORES.includes(store)) continue;
       try {
         if (R._deleted) {
-          if (have[store].has(id)) { await this._rawDelete(store, id); delete cache[id]; sum.removed++; }
+          if (have[store].has(id)) { await this._rawDelete(store, realKey(store, id)); delete cache[id]; sum.removed++; }
           continue;
         }
         if (stillDirty[store + '|' + id]) continue;             // subida local fallida pendiente: no pisar
         const stamp = (R.updatedAt || '') + '|' + (R.rev || '');
         if (have[store].has(id) && cache[id] === stamp) continue;
-        const L = have[store].has(id) ? await DB.get(store, id) : null;
+        const L = have[store].has(id) ? await DB.get(store, realKey(store, id)) : null;
         if (L && this._ts(L) >= this._ts(R)) { cache[id] = (L.updatedAt || '') + '|' + this._rev(L.dataUrl); continue; }
         let dataUrl = L ? L.dataUrl : undefined;
         if (R.fileId && (!L || this._rev(L.dataUrl) !== R.rev)) {
