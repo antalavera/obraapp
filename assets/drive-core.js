@@ -36,7 +36,7 @@ const DriveCore = {
   LIST_VIEWS:  ['dashboard', 'projects', 'calendar', 'agents'],
 
   token: '', tokenExp: 0, refreshToken: '', email: '', clientId: '', clientSecret: '',
-  _syncing: false, _again: false, _timer: null, _refreshP: null,
+  _syncing: false, _again: false, _timer: null, _refreshP: null, _current: null, _progress: [], _subs: [],
   _rawPut: null, _rawDelete: null, _hooked: false, _lastError: '',
 
   /* ════════════════════════ utilidades ════════════════════════ */
@@ -253,7 +253,17 @@ const DriveCore = {
       if (body && typeof body === 'object' && !isBin && !isForm) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
       else if (body) init.body = body;
 
-      const res = await fetch(url, init);
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tmo = ctl ? setTimeout(() => ctl.abort(), opts.timeout || (isBin ? 300000 : 60000)) : null;   // una red colgada no bloquea la sincronización para siempre
+      if (ctl) init.signal = ctl.signal;
+      let res;
+      try { res = await fetch(url, init); }
+      catch (e) {
+        if (tmo) clearTimeout(tmo);
+        if (attempt < 3) { await this._sleep(1500 * (attempt + 1)); continue; }
+        throw new Error(e.name === 'AbortError' ? 'Tiempo de espera agotado: la conexión es demasiado lenta o se ha cortado' : 'Sin conexión con Google (' + e.message + ')');
+      }
+      if (tmo) clearTimeout(tmo);
       if (res.status === 401 && !authRetried) { authRetried = true; this.token = ''; this.tokenExp = 0; attempt--; continue; }
       if (res.ok) {
         if (opts.raw) return res;
@@ -337,8 +347,24 @@ const DriveCore = {
 
   /* ════════════════════════ sincronización ════════════════════════ */
 
-  async sync(onProgress) {
-    const log = m => { try { onProgress && onProgress(m); } catch {} };
+  /* Punto de entrada único. Si ya hay una sincronización en marcha (p. ej. la automática al abrir),
+     quien llama se ENGANCHA a ella: recibe lo ya registrado, el progreso en vivo y su resultado. */
+  sync(onProgress) {
+    if (this._syncing && this._current) {
+      if (onProgress) { this._progress.forEach(m => { try { onProgress(m); } catch {} }); this._subs.push(onProgress); }
+      else this._again = true;
+      return this._current;
+    }
+    this._progress = []; this._subs = onProgress ? [onProgress] : [];
+    this._current = this._sync();
+    return this._current;
+  },
+
+  async _sync() {
+    const log = m => {
+      this._progress.push(m); if (this._progress.length > 400) this._progress.shift();
+      this._subs.forEach(fn => { try { fn(m); } catch {} });
+    };
     if (!this.isConnected) { log('No conectado a Drive'); return { skipped: 'no-conectado' }; }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) { this.setStatus('offline', 'Sin conexión — pendiente'); log('Sin conexión'); return { skipped: 'offline' }; }
     if (this._syncing) { this._again = true; log('Ya hay una sincronización en curso; se repetirá al terminar'); return { skipped: 'en-curso' }; }
@@ -625,6 +651,7 @@ const DriveCore = {
           }
           fileId = up.id; sum.blobUp++; sinceSave++;
           log('  ↑ ' + this._blobName(store, rec) + ' (' + (++n) + '/' + dirtyKeys.length + ')');
+          this.setStatus('syncing', 'Subiendo ' + n + ' de ' + dirtyKeys.length + '…');
         }
         index[id] = this._meta(store, rec, rev, fileId);
         cache[id] = (rec.updatedAt || '') + '|' + rev;
@@ -674,6 +701,7 @@ const DriveCore = {
           const res = await this.api('GET', 'https://www.googleapis.com/drive/v3/files/' + R.fileId + '?alt=media', null, { raw: true });
           dataUrl = await this._blobToDataUrl(await res.blob(), R.mime || (R.type || '').split(';')[0] || undefined);
           sum.blobDown++; log('  ↓ ' + this._blobName(store, R));
+          this.setStatus('syncing', 'Descargando archivo ' + sum.blobDown + '…');
         }
         await this._rawPut(store, this._localFromMeta(R, dataUrl));
         cache[id] = stamp;
